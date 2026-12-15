@@ -11,11 +11,10 @@ public interface SafetyPolicy {
         @Override
         public boolean allow(DriveCommand command, Protocol.Telemetry telemetry) {
             if (command == null) return false;
-            if (command.mode == Protocol.MODE_ESTOP) return true;
-            if (command.mode == Protocol.MODE_STOP) return true;
-            if (telemetry == null) return true;
-            if (telemetry.estop || telemetry.linkLost) return false;
-            // 低压只降速，不直接禁止；固件侧仍有低压保护。
+            // 不在 App 侧用遥测的 linkLost/estop 阻断方向指令。
+            // 这两个标志可能来自上一帧或上一次连接；若在此静默改成 STOP，
+            // 用户按键将永远发不出 RUN，形成“连接成功但完全没反应”的死锁。
+            // 运动安全由固件安全链和 App 自身的急停锁存共同保证。
             return true;
         }
 

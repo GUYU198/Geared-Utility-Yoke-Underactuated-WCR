@@ -30,6 +30,8 @@ The current firmware exposes two PWM channels and two encoder channels. A second
 
 It does not claim four active motor channels.
 
+The firmware pin map defines only one TB6612 interface (`PWMA/PWMB`, `AIN1/AIN2`, `BIN1/BIN2`, shared `STBY`). The drive layer uses two-element arrays for direction and PWM. If the two TB6612 boards have independent inputs, the second board is not driven by firmware and the firmware must be extended to four channels. If the two boards are wired in parallel per side, the two-channel code can drive four motors, but this must be verified on the physical harness.
+
 ## 4. Timing Model
 
 | Cycle | Rate | Owner |
@@ -56,15 +58,19 @@ App-side behaviour:
 - Only the confirmed "Clear Fault" action sends `MODE_STOP` followed by command `4`.
 - A 2-second app watchdog provides a fallback stop if no fresh operator input arrives.
 
+The app does not use firmware telemetry `linkLost` or `estop` as a gate that silently replaces a direction command with STOP. That behaviour caused a deadlock in v1.0.6: if `linkLost` was already set, the app refused to send a valid control frame that could clear it. Motion safety remains enforced by the firmware safety chain and the app's latched STOP flow.
+
 ## 6. Connection Sequence
 
 1. Scan with service UUID filter `A100`.
 2. Connect and request high connection priority.
 3. Discover services.
-4. Read A104 device information.
-5. Read A103 active configuration.
-6. Enable A102 notifications and write CCCD `0x2902`.
-7. Start the 20 Hz control loop.
+4. Enable A102 notifications and write CCCD `0x2902`.
+5. After the descriptor callback, read A104 device information.
+6. After the A104 callback, read A103 active configuration.
+7. Start the 20 Hz control loop and update the diagnostic panel.
+
+Only one GATT operation is outstanding at a time; the read and descriptor callbacks are serialized.
 
 ## 7. Bench Mode Caveat
 

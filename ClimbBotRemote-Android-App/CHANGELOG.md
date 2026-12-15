@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.7 — 2026-12-14
+
+### Fixed
+
+- Removed the app-side safety-policy deadlock that silently converted user commands to `MODE_STOP` whenever telemetry reported `linkLost` or `estop`. The firmware safety chain remains the final authority, and the app's own latched STOP flow is retained.
+- Serialized GATT operations after service discovery: enable the A102 notification descriptor first, then read A104, then read A103. This avoids rejected operations caused by issuing multiple reads and descriptor writes back-to-back.
+- Added explicit failure reporting when the notification descriptor, A104 read, or A103 read is rejected by Android GATT.
+
+### Added
+
+- Live on-screen link diagnostics showing service/A101/notification/A104/A103 readiness, control-write attempts, GATT acceptance, busy count, callbacks, failures, last control frame, telemetry frame count, sequence gaps, CRC errors, and firmware `linkLost`/`estop` flags.
+- Three regression tests for the safety policy: stale `linkLost` must not block RUN, firmware `estop` must not deadlock recovery, and low battery still limits speed.
+
 ## 1.0.6 — 2026-12-10
 
 - Replaced the eight outer Chinese labels of the nine-grid control area with arrow symbols: `↖ ↑ ↗ / ↺ ↻ / ↙ ↓ ↘`.

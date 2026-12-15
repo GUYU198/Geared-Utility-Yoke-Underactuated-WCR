@@ -13,6 +13,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -48,6 +50,7 @@ public final class MainActivity extends Activity implements BleLink.Callback {
     private static final int C_ACCENT = Color.parseColor("#FFFFFF");
     private static final int C_ON_ACCENT = Color.parseColor("#0E0E0E");
     private static final int C_DANGER = Color.parseColor("#FF7272");
+    private static final int C_WARN = Color.parseColor("#FFC66D");
 
     private BleLink link;
     private TextView tvStatus;
@@ -57,6 +60,7 @@ public final class MainActivity extends Activity implements BleLink.Callback {
     private TextView tvRight;
     private TextView tvBattery;
     private TextView tvFlags;
+    private TextView tvDiag;
     private TextView tvFooter;
     private Button btnConnect;
     private Button btnClearFault;
@@ -76,6 +80,15 @@ public final class MainActivity extends Activity implements BleLink.Callback {
         }
     };
 
+    private final Handler diagHandler = new Handler(Looper.getMainLooper());
+    private final Runnable diagTick = new Runnable() {
+        @Override
+        public void run() {
+            updateDiagnostics();
+            diagHandler.postDelayed(this, 1000);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -83,6 +96,7 @@ public final class MainActivity extends Activity implements BleLink.Callback {
         link = new BleLink(this, this);
         setContentView(buildUi());
         onStatus(BleLink.Status.IDLE, "");
+        diagHandler.post(diagTick);
     }
 
     private View buildUi() {
@@ -151,7 +165,12 @@ public final class MainActivity extends Activity implements BleLink.Callback {
         tvFlags.setGravity(Gravity.CENTER);
         root.addView(tvFlags, wrapWithTop(12));
 
-        // 中央圆形四向盘
+        tvDiag = text("链路诊断：等待连接", 10.5f, C_MUTE, false);
+        tvDiag.setGravity(Gravity.CENTER);
+        tvDiag.setLineSpacing(0, 1.18f);
+        root.addView(tvDiag, wrapWithTop(8));
+
+        // 中央九宫格控制区
         DpadView dpad = new DpadView(this);
         dpad.setListener(new DpadView.Listener() {
             @Override
@@ -401,6 +420,54 @@ public final class MainActivity extends Activity implements BleLink.Callback {
         tvFooter.setText(configSummary + " · seq " + t.seq);
     }
 
+    private void updateDiagnostics() {
+        if (tvDiag == null || link == null) return;
+        BleLink.Diagnostics d = link.getDiagnostics();
+        StringBuilder sb = new StringBuilder();
+        sb.append("链路诊断：").append(d.stage).append("\n");
+        sb.append("服务").append(mark(d.serviceFound))
+                .append(" A101").append(mark(d.ctrlFound))
+                .append(" 通知").append(mark(d.notifyEnabled))
+                .append(" A104").append(mark(d.infoRead))
+                .append(" A103").append(mark(d.configRead)).append("\n");
+        sb.append("遥测 ").append(d.telemetryFrames).append(" 帧");
+        if (d.telemetryAgeMs >= 0) sb.append(" · ").append(d.telemetryAgeMs).append("ms 前");
+        sb.append(" · 丢帧 ").append(d.telemetryGaps)
+                .append(" · CRC错 ").append(d.telemetryCrcErrors).append("\n");
+        sb.append("控制写 ").append(d.ctrlWriteAttempts)
+                .append(" · GATT接受 ").append(d.ctrlWriteAccepted)
+                .append(" · 忙 ").append(d.ctrlWriteBusy)
+                .append(" · 回调 ").append(d.ctrlWriteCallbacks);
+        if (d.ctrlWriteFailures > 0) sb.append(" · 失败 ").append(d.ctrlWriteFailures);
+        if (d.lastCtrlMode >= 0) {
+            sb.append("\n末帧 mode=").append(d.lastCtrlMode)
+                    .append(" thr=").append(d.lastCtrlThrottle)
+                    .append(" steer=").append(d.lastCtrlSteer);
+        }
+        if (d.lastTelemetryLinkLost) sb.append("\n固件报 linkLost=1：A101 帧可能未到达或未被接受");
+        if (d.lastTelemetryEstop) sb.append("\n固件报 estop=1：请清故障");
+        if (!TextUtils.isEmpty(d.lastError)) sb.append("\n诊断错误：").append(d.lastError);
+        tvDiag.setText(sb.toString());
+
+        int color = C_MUTE;
+        if (link.isConnected()) {
+            if (d.telemetryFrames == 0) {
+                color = C_WARN;
+            } else if (d.ctrlWriteAttempts > 0 && d.ctrlWriteAccepted == 0) {
+                color = C_DANGER;
+            } else if (d.lastTelemetryLinkLost) {
+                color = C_WARN;
+            } else {
+                color = C_TEXT;
+            }
+        }
+        tvDiag.setTextColor(color);
+    }
+
+    private String mark(boolean ok) {
+        return ok ? "✓" : "○";
+    }
+
     private String flag(String name, boolean on) {
         return " " + name + (on ? " ●" : " ○");
     }
@@ -423,6 +490,7 @@ public final class MainActivity extends Activity implements BleLink.Callback {
 
     @Override
     protected void onDestroy() {
+        diagHandler.removeCallbacks(diagTick);
         if (link != null) link.destroy();
         super.onDestroy();
     }

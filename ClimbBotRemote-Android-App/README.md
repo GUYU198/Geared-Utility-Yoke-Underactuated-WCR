@@ -18,8 +18,8 @@ This folder is an individual working package prepared for GitHub upload. It reco
 
 | Item | Value |
 |---|---|
-| Version | 1.0.6 |
-| Version code | 7 |
+| Version | 1.0.7 |
+| Version code | 8 |
 | Minimum Android version | 6.0 (API 23) |
 | Target Android version | Android 17 (API 37) |
 | Language | Java 17 |
@@ -31,7 +31,8 @@ This folder is an individual working package prepared for GitHub upload. It reco
 - Native Android BLE GATT client for service `A100` and characteristics `A101`–`A105`.
 - 6-byte control frame with CRC8, sent at 20 Hz using write-without-response.
 - 14-byte telemetry frame and 14-byte device-information frame.
-- A103 configuration read-back at connection time.
+- A103 configuration read-back at connection time, serialized after A104 using GATT callbacks.
+- On-screen link diagnostics covering GATT discovery, notification subscription, A104/A103 reads, control-write acceptance/busy/callbacks, last control frame, telemetry counters, and firmware `linkLost`/`estop` flags.
 - Nine-grid directional control with arrow symbols:
   - `↑ / ↓` for forward and reverse;
   - `↖ / ↗ / ↙ / ↘` for travelling turns;
@@ -78,6 +79,7 @@ ClimbBotRemote-Android-App/
 │   ├── UI_DESIGN.md
 │   ├── PROTOCOL.md
 │   ├── FIRMWARE_ALIGNMENT.md
+│   ├── DIAGNOSTICS.md
 │   └── TESTING.md
 ├── gradle/wrapper/
 └── scripts/
@@ -131,10 +133,15 @@ All repository documentation and newly added notes are written in English. The s
 ## Limitations
 
 - Hardware-in-the-loop testing with the ESP32-S3 controller was not performed in this workspace.
-- The current firmware exposes two motor channels; four-wheel expansion is reserved in firmware and not claimed by the app.
+- The current firmware exposes two motor channels; the firmware still lacks independent GPIO mapping for a second TB6612 bridge. Confirm whether the two drivers are wired in parallel before assuming four-motor capability.
+- The firmware bench-mode settings (`BENCH_MODE=1`, `ENC_INT_ENABLE=0`) keep rpm at zero, so the telemetry running bit may remain off even when motors turn open-loop.
 - Configuration writing is implemented at the protocol level but not exposed in the UI.
 - `CMD_SAVE_CONFIG` is defined by the firmware protocol but remains a TODO on the firmware side.
 
+## Diagnostics
+
+The v1.0.7 app displays a live diagnostic panel after connection. See [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md) for field definitions and the fault-isolation table.
+
 ## Date
 
-12/13/2026
+12/15/2026

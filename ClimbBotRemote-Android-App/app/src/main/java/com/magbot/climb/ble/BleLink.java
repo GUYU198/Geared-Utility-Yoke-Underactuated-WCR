@@ -53,6 +53,68 @@ public final class BleLink implements RobotTransport {
         void onTelemetry(Protocol.Telemetry telemetry);
     }
 
+    /** 链路诊断快照：用于区分“BLE 已连上”和“控制/遥测数据真正贯通”。 */
+    public static final class Diagnostics {
+        public final String stage;
+        public final boolean serviceFound;
+        public final boolean ctrlFound;
+        public final boolean notifyEnabled;
+        public final boolean infoRead;
+        public final boolean configRead;
+        public final int telemetryFrames;
+        public final int telemetryCrcErrors;
+        public final int telemetryGaps;
+        public final long telemetryAgeMs;
+        public final int ctrlWriteAttempts;
+        public final int ctrlWriteAccepted;
+        public final int ctrlWriteBusy;
+        public final int ctrlWriteCallbacks;
+        public final int ctrlWriteFailures;
+        public final int lastTelemetrySeq;
+        public final int lastCtrlSeq;
+        public final int lastCtrlMode;
+        public final int lastCtrlThrottle;
+        public final int lastCtrlSteer;
+        public final boolean lastTelemetryLinkLost;
+        public final boolean lastTelemetryEstop;
+        public final boolean lastTelemetryRunning;
+        public final String lastError;
+
+        Diagnostics(String stage, boolean serviceFound, boolean ctrlFound, boolean notifyEnabled,
+                    boolean infoRead, boolean configRead, int telemetryFrames,
+                    int telemetryCrcErrors, int telemetryGaps, long telemetryAgeMs,
+                    int ctrlWriteAttempts, int ctrlWriteAccepted, int ctrlWriteBusy,
+                    int ctrlWriteCallbacks, int ctrlWriteFailures, int lastTelemetrySeq,
+                    int lastCtrlSeq, int lastCtrlMode, int lastCtrlThrottle,
+                    int lastCtrlSteer, boolean lastTelemetryLinkLost, boolean lastTelemetryEstop,
+                    boolean lastTelemetryRunning, String lastError) {
+            this.stage = stage;
+            this.serviceFound = serviceFound;
+            this.ctrlFound = ctrlFound;
+            this.notifyEnabled = notifyEnabled;
+            this.infoRead = infoRead;
+            this.configRead = configRead;
+            this.telemetryFrames = telemetryFrames;
+            this.telemetryCrcErrors = telemetryCrcErrors;
+            this.telemetryGaps = telemetryGaps;
+            this.telemetryAgeMs = telemetryAgeMs;
+            this.ctrlWriteAttempts = ctrlWriteAttempts;
+            this.ctrlWriteAccepted = ctrlWriteAccepted;
+            this.ctrlWriteBusy = ctrlWriteBusy;
+            this.ctrlWriteCallbacks = ctrlWriteCallbacks;
+            this.ctrlWriteFailures = ctrlWriteFailures;
+            this.lastTelemetrySeq = lastTelemetrySeq;
+            this.lastCtrlSeq = lastCtrlSeq;
+            this.lastCtrlMode = lastCtrlMode;
+            this.lastCtrlThrottle = lastCtrlThrottle;
+            this.lastCtrlSteer = lastCtrlSteer;
+            this.lastTelemetryLinkLost = lastTelemetryLinkLost;
+            this.lastTelemetryEstop = lastTelemetryEstop;
+            this.lastTelemetryRunning = lastTelemetryRunning;
+            this.lastError = lastError;
+        }
+    }
+
     private static final String TAG = "BleLink";
     private static final long SCAN_TIMEOUT_MS = 12000;
     private static final long CONNECT_TIMEOUT_MS = 12000;
@@ -111,6 +173,33 @@ public final class BleLink implements RobotTransport {
     private volatile SafetyPolicy safetyPolicy = SafetyPolicy.DEFAULT;
     private volatile String scanHint;
 
+    private volatile String diagStage = "idle";
+    private volatile String diagError = "";
+    private volatile boolean diagServiceFound;
+    private volatile boolean diagCtrlFound;
+    private volatile boolean diagNotifyEnabled;
+    private volatile boolean diagInfoRead;
+    private volatile boolean diagConfigRead;
+    private volatile boolean diagInfoRequested;
+    private volatile boolean diagConfigRequested;
+    private volatile int diagTelemetryFrames;
+    private volatile int diagTelemetryCrcErrors;
+    private volatile int diagTelemetryGaps;
+    private volatile long diagLastTelemetryMs;
+    private volatile int diagCtrlWriteAttempts;
+    private volatile int diagCtrlWriteAccepted;
+    private volatile int diagCtrlWriteBusy;
+    private volatile int diagCtrlWriteCallbacks;
+    private volatile int diagCtrlWriteFailures;
+    private volatile int diagLastTelemetrySeq = -1;
+    private volatile int diagLastCtrlSeq = -1;
+    private volatile int diagLastCtrlMode = -1;
+    private volatile int diagLastCtrlThrottle;
+    private volatile int diagLastCtrlSteer;
+    private volatile boolean diagLastTelemetryLinkLost;
+    private volatile boolean diagLastTelemetryEstop;
+    private volatile boolean diagLastTelemetryRunning;
+
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
@@ -154,6 +243,7 @@ public final class BleLink implements RobotTransport {
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         connected = true;
+                        diagStage = "GATT connected: discovering services";
                         notifyStatus(Status.CONNECTING, "发现服务中…");
                         g.discoverServices();
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -175,10 +265,13 @@ public final class BleLink implements RobotTransport {
                     }
                     BluetoothGattService svc = g.getService(UUID.fromString(Protocol.UUID_SVC));
                     if (svc == null) {
+                        diagError = "A100 service not found";
                         notifyStatus(Status.ERROR, "未找到 A100 服务，开发板固件不匹配");
                         closeGatt();
                         return;
                     }
+                    diagServiceFound = true;
+                    diagStage = "service A100 found";
                     // ESP32-S3 固件文档要求：连接后先提升连接优先级。
                     g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
 
@@ -188,34 +281,42 @@ public final class BleLink implements RobotTransport {
                     infoChar = svc.getCharacteristic(UUID.fromString(Protocol.UUID_INFO));
                     configChar = svc.getCharacteristic(UUID.fromString(Protocol.UUID_CFG));
                     if (ctrlChar == null) {
+                        diagError = "A101 control characteristic not found";
                         notifyStatus(Status.ERROR, "未找到 A101 控制特征，开发板固件不匹配");
                         closeGatt();
                         return;
                     }
+                    diagCtrlFound = true;
+                    diagStage = "A101 control found";
                     ctrlChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
                     if (cmdChar != null) {
                         cmdChar.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
                     }
 
-                    // A104 读取失败不阻塞连接：按协议 v1 / 轮径 62mm 兼容运行。
-                    if (infoChar != null) {
-                        g.readCharacteristic(infoChar);
-                    } else {
-                        notifyInfo(null, "开发板未提供 A104 设备信息，按协议 v1 兼容模式运行");
-                    }
-                    // A103 在连接后读一次，显示固件当前实际生效参数。
-                    if (configChar != null) {
-                        g.readCharacteristic(configChar);
-                    } else {
-                        callback.onConfig(null, "开发板未提供 A103 配置特征");
-                    }
+                    // GATT 同一时刻只允许一个操作：先开通知，再在回调里依次读 A104/A103。
+                    boolean descriptorStarted = false;
                     if (teleChar != null) {
                         g.setCharacteristicNotification(teleChar, true);
                         BluetoothGattDescriptor descriptor = teleChar.getDescriptor(CLIENT_CONFIG);
                         if (descriptor != null) {
                             descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-                            g.writeDescriptor(descriptor);
+                            descriptorStarted = g.writeDescriptor(descriptor);
+                            if (!descriptorStarted) {
+                                diagError = "A102 notification descriptor write rejected";
+                                callback.onConfig(null, "A102 通知订阅写入被拒绝");
+                            }
+                        } else {
+                            diagError = "A102 CCCD descriptor missing";
+                            callback.onConfig(null, "A102 缺少通知描述符");
                         }
+                    } else {
+                        diagError = "A102 telemetry characteristic missing";
+                        callback.onConfig(null, "开发板未提供 A102 遥测特征");
+                    }
+
+                    // 没有可等待的描述符回调时立即启动读取，避免链路停在半途。
+                    if (!descriptorStarted) {
+                        requestInfoRead(g);
                     }
 
                     mainHandler.removeCallbacks(connectTimeout);
@@ -223,8 +324,35 @@ public final class BleLink implements RobotTransport {
                     current = DriveCommand.stop();
                     lastCommandChangeMs = System.currentTimeMillis();
                     startLoop();
+                    if ("GATT connected: discovering services".equals(diagStage)
+                            || "service A100 found".equals(diagStage)
+                            || "A101 control found".equals(diagStage)) {
+                        diagStage = "control loop running";
+                    }
                     scanHint = null;
                     notifyStatus(Status.CONNECTED, "已连接");
+                }
+            });
+        }
+
+        @Override
+        public void onDescriptorWrite(final BluetoothGatt g, final BluetoothGattDescriptor descriptor, final int status) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    boolean isTelemetry = teleChar != null
+                            && descriptor.getCharacteristic() != null
+                            && descriptor.getCharacteristic().equals(teleChar);
+                    if (isTelemetry) {
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            diagNotifyEnabled = true;
+                            diagStage = "A102 notify enabled";
+                        } else {
+                            diagError = "A102 notify descriptor status " + status;
+                            callback.onConfig(null, "A102 通知订阅失败，遥测不可用");
+                        }
+                        requestInfoRead(g);
+                    }
                 }
             });
         }
@@ -234,28 +362,60 @@ public final class BleLink implements RobotTransport {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    if (status != BluetoothGatt.GATT_SUCCESS || ch.getValue() == null) return;
+                    if (status != BluetoothGatt.GATT_SUCCESS || ch.getValue() == null) {
+                        if (configChar != null && ch.equals(configChar)) {
+                            diagError = "A103 read failed status " + status;
+                            callback.onConfig(null, "A103 配置读取失败");
+                        } else {
+                            diagError = "A104 read failed status " + status;
+                            notifyInfo(null, "A104 设备信息读取失败，按协议 v1 兼容模式运行");
+                            requestConfigRead(g);
+                        }
+                        return;
+                    }
                     if (configChar != null && ch.equals(configChar)) {
+                        diagConfigRead = true;
                         Protocol.Config cfg = Protocol.parseConfig(ch.getValue());
                         if (cfg == null) {
+                            diagError = "A103 CRC/format error";
                             callback.onConfig(null, "A103 配置帧校验失败");
                             return;
                         }
                         config = cfg;
+                        diagStage = "ready: control + telemetry + config";
                         callback.onConfig(cfg, "");
                         return;
                     }
+                    diagInfoRead = true;
                     Protocol.Info parsed = Protocol.parseInfo(ch.getValue());
                     if (parsed == null) {
+                        diagError = "A104 CRC/format error";
                         notifyInfo(null, "A104 数据校验失败，按协议 v1 兼容模式运行");
-                        return;
+                    } else {
+                        info = parsed;
+                        String warning = null;
+                        if (!parsed.compatible) {
+                            warning = "开发板协议 v" + parsed.protoVer + "，App 按 v1 兼容模式运行";
+                        }
+                        notifyInfo(parsed, warning);
                     }
-                    info = parsed;
-                    String warning = null;
-                    if (!parsed.compatible) {
-                        warning = "开发板协议 v" + parsed.protoVer + "，App 按 v1 兼容模式运行";
+                    requestConfigRead(g);
+                }
+            });
+        }
+
+        @Override
+        public void onCharacteristicWrite(final BluetoothGatt g, final BluetoothGattCharacteristic ch, final int status) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (ctrlChar != null && ch.equals(ctrlChar)) {
+                        diagCtrlWriteCallbacks++;
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            diagCtrlWriteFailures++;
+                            diagError = "A101 write callback status " + status;
+                        }
                     }
-                    notifyInfo(parsed, warning);
                 }
             });
         }
@@ -267,10 +427,24 @@ public final class BleLink implements RobotTransport {
                 public void run() {
                     if (ch.getValue() == null) return;
                     Protocol.Telemetry parsed = Protocol.parseTelemetry(ch.getValue());
-                    if (parsed != null) {
-                        telemetry = parsed;
-                        callback.onTelemetry(parsed);
+                    if (parsed == null) {
+                        diagTelemetryCrcErrors++;
+                        diagError = "A102 telemetry CRC/format error";
+                        return;
                     }
+                    diagTelemetryFrames++;
+                    if (diagLastTelemetrySeq >= 0
+                            && parsed.seq != ((diagLastTelemetrySeq + 1) & 0xff)) {
+                        diagTelemetryGaps++;
+                    }
+                    diagLastTelemetrySeq = parsed.seq;
+                    diagLastTelemetryMs = System.currentTimeMillis();
+                    diagLastTelemetryLinkLost = parsed.linkLost;
+                    diagLastTelemetryEstop = parsed.estop;
+                    diagLastTelemetryRunning = parsed.running;
+                    if (diagNotifyEnabled) diagStage = "streaming telemetry";
+                    telemetry = parsed;
+                    callback.onTelemetry(parsed);
                 }
             });
         }
@@ -467,6 +641,17 @@ public final class BleLink implements RobotTransport {
         return config;
     }
 
+    public Diagnostics getDiagnostics() {
+        long age = diagLastTelemetryMs == 0 ? -1 : System.currentTimeMillis() - diagLastTelemetryMs;
+        return new Diagnostics(diagStage, diagServiceFound, diagCtrlFound, diagNotifyEnabled,
+                diagInfoRead, diagConfigRead, diagTelemetryFrames, diagTelemetryCrcErrors,
+                diagTelemetryGaps, age, diagCtrlWriteAttempts, diagCtrlWriteAccepted,
+                diagCtrlWriteBusy, diagCtrlWriteCallbacks, diagCtrlWriteFailures,
+                diagLastTelemetrySeq, diagLastCtrlSeq, diagLastCtrlMode,
+                diagLastCtrlThrottle, diagLastCtrlSteer, diagLastTelemetryLinkLost,
+                diagLastTelemetryEstop, diagLastTelemetryRunning, diagError);
+    }
+
     @Override
     public boolean isConnected() {
         return connected;
@@ -486,7 +671,66 @@ public final class BleLink implements RobotTransport {
 
     /* ---------------- 内部实现 ---------------- */
 
+    private void resetDiagnostics(String stage) {
+        diagStage = stage;
+        diagError = "";
+        diagServiceFound = false;
+        diagCtrlFound = false;
+        diagNotifyEnabled = false;
+        diagInfoRead = false;
+        diagConfigRead = false;
+        diagInfoRequested = false;
+        diagConfigRequested = false;
+        diagTelemetryFrames = 0;
+        diagTelemetryCrcErrors = 0;
+        diagTelemetryGaps = 0;
+        diagLastTelemetryMs = 0;
+        diagCtrlWriteAttempts = 0;
+        diagCtrlWriteAccepted = 0;
+        diagCtrlWriteBusy = 0;
+        diagCtrlWriteCallbacks = 0;
+        diagCtrlWriteFailures = 0;
+        diagLastTelemetrySeq = -1;
+        diagLastCtrlSeq = -1;
+        diagLastCtrlMode = -1;
+        diagLastCtrlThrottle = 0;
+        diagLastCtrlSteer = 0;
+        diagLastTelemetryLinkLost = false;
+        diagLastTelemetryEstop = false;
+        diagLastTelemetryRunning = false;
+    }
+
+    private void requestInfoRead(BluetoothGatt g) {
+        if (g == null || diagInfoRequested) return;
+        if (infoChar != null) {
+            diagInfoRequested = true;
+            diagStage = "reading A104 device info";
+            if (!g.readCharacteristic(infoChar)) {
+                diagError = "A104 read request rejected";
+                notifyInfo(null, "A104 读取请求被 GATT 拒绝");
+            }
+        } else {
+            notifyInfo(null, "开发板未提供 A104 设备信息，按协议 v1 兼容模式运行");
+            requestConfigRead(g);
+        }
+    }
+
+    private void requestConfigRead(BluetoothGatt g) {
+        if (g == null || diagConfigRequested) return;
+        if (configChar != null) {
+            diagConfigRequested = true;
+            diagStage = "reading A103 configuration";
+            if (!g.readCharacteristic(configChar)) {
+                diagError = "A103 read request rejected";
+                callback.onConfig(null, "A103 读取请求被 GATT 拒绝");
+            }
+        } else {
+            callback.onConfig(null, "开发板未提供 A103 配置特征");
+        }
+    }
+
     private void startScan() {
+        resetDiagnostics("scanning");
         if (scanner == null) {
             scanner = adapter.getBluetoothLeScanner();
         }
@@ -562,12 +806,25 @@ public final class BleLink implements RobotTransport {
 
     private void writeCtrlFrame() {
         if (gatt == null || ctrlChar == null) return;
-        byte[] frame = Protocol.buildCtrl(seq++ & 0xff, current.mode, current.throttle, current.steer);
+        int frameSeq = seq++ & 0xff;
+        byte[] frame = Protocol.buildCtrl(frameSeq, current.mode, current.throttle, current.steer);
         ctrlChar.setValue(frame);
+        diagCtrlWriteAttempts++;
+        diagLastCtrlSeq = frameSeq;
+        diagLastCtrlMode = current.mode;
+        diagLastCtrlThrottle = current.throttle;
+        diagLastCtrlSteer = current.steer;
         try {
             boolean ok = gatt.writeCharacteristic(ctrlChar);
-            if (!ok) Log.d(TAG, "write ctrl busy, drop frame");
+            if (ok) {
+                diagCtrlWriteAccepted++;
+            } else {
+                diagCtrlWriteBusy++;
+                Log.d(TAG, "write ctrl busy, drop frame");
+            }
         } catch (Exception e) {
+            diagCtrlWriteFailures++;
+            diagError = "A101 write exception: " + e.getMessage();
             Log.d(TAG, "write ctrl failed: " + e.getMessage());
         }
     }
@@ -610,6 +867,8 @@ public final class BleLink implements RobotTransport {
         telemetry = null;
         info = null;
         config = null;
+        diagStage = "disconnected";
+        diagError = message;
         notifyStatus(status, message);
     }
 
